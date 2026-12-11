@@ -1,0 +1,6 @@
+# Scripts run on Linux (EC2 user data, GitHub runners): always LF, even on
+# Windows checkouts. Otherwise Terraform renders a different user_data on
+# Windows (CRLF) than in CI (LF), and every apply flips the launch template.
+*.sh      text eol=lf
+*.tftpl   text eol=lf
+*.yml     text eol=lf

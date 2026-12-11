@@ -1,0 +1,91 @@
+# Application pipeline: test -> build image -> push to ECR -> rolling instance
+# refresh (zero downtime) -> automatic rollback to the previous image on failure.
+name: deploy-app
+
+on:
+  push:
+    branches: [main]
+    paths: ["app/**", ".github/workflows/deploy-app.yml"]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-app
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+  # Names come from the main stack: <project>-<environment>. Switch dev -> prod for production.
+  ECR_REPOSITORY: webapp-dev
+  ASG_NAME: webapp-dev-app
+  IMAGE_TAG_PARAM: /webapp-dev/app/image_tag
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Smoke test the container locally
+        run: |
+          docker build -t app:test app
+          docker run -d --name app -p 8080:8080 app:test
+          sleep 3
+          curl -fsS http://localhost:8080/health
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push image (tag = git SHA, immutable)
+        run: |
+          IMAGE="${{ steps.ecr.outputs.registry }}/$ECR_REPOSITORY:${{ github.sha }}"
+          docker build -t "$IMAGE" app
+          docker push "$IMAGE"
+
+      - name: Remember the currently deployed tag (for rollback)
+        id: prev
+        run: |
+          echo "tag=$(aws ssm get-parameter --name "$IMAGE_TAG_PARAM" --query Parameter.Value --output text)" >> "$GITHUB_OUTPUT"
+
+      - name: Point instances at the new image
+        run: aws ssm put-parameter --name "$IMAGE_TAG_PARAM" --value "${{ github.sha }}" --overwrite
+
+      # Rolling replacement: launch new instance -> wait until ALB health check
+      # passes -> deregister old (30 s connection draining) -> terminate old.
+      # MinHealthy 100 / MaxHealthy 200 = capacity never drops during the deploy.
+      - name: Rolling instance refresh
+        id: refresh
+        run: |
+          ID=$(aws autoscaling start-instance-refresh \
+            --auto-scaling-group-name "$ASG_NAME" \
+            --preferences '{"MinHealthyPercentage":100,"MaxHealthyPercentage":200,"InstanceWarmup":120}' \
+            --query InstanceRefreshId --output text)
+          echo "id=$ID" >> "$GITHUB_OUTPUT"
+          bash .github/scripts/wait-for-refresh.sh "$ASG_NAME" "$ID"
+
+      - name: Roll back to previous image
+        if: failure() && steps.prev.outputs.tag != ''
+        run: |
+          echo "Deploy failed - rolling back to ${{ steps.prev.outputs.tag }}"
+          aws autoscaling cancel-instance-refresh --auto-scaling-group-name "$ASG_NAME" || true
+          sleep 30
+          aws ssm put-parameter --name "$IMAGE_TAG_PARAM" --value "${{ steps.prev.outputs.tag }}" --overwrite
+          ID=$(aws autoscaling start-instance-refresh \
+            --auto-scaling-group-name "$ASG_NAME" \
+            --preferences '{"MinHealthyPercentage":100,"MaxHealthyPercentage":200,"InstanceWarmup":120}' \
+            --query InstanceRefreshId --output text)
+          bash .github/scripts/wait-for-refresh.sh "$ASG_NAME" "$ID"
