@@ -1,0 +1,12 @@
+@'
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+tfplan
+*.tfplan
+crash.log
+
+# Personal values
+bootstrap/terraform.tfvars
+'@ | Set-Content -Encoding utf8 .gitignore
