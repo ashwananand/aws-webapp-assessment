@@ -13,7 +13,7 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify({ status: shuttingDown ? "draining" : "ok" }));
   }
   res.writeHead(200, { "Content-Type": "text/html" });
-  res.end(`<h1>Hello v2 from ${os.hostname()}</h1><p>env: ${process.env.APP_ENV || "local"}</p>`);
+  res.end(`<h1>Hello v3 from ${os.hostname()}</h1><p>env: ${process.env.APP_ENV || "local"}</p>`);
 });
 
 server.listen(port, () => console.log(`listening on ${port}`));
