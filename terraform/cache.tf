@@ -26,9 +26,12 @@ resource "aws_elasticache_replication_group" "main" {
   node_type            = var.cache_node_type
   port                 = 6379
 
-  num_cache_clusters         = var.cache_replicas
-  automatic_failover_enabled = var.cache_replicas > 1
-  multi_az_enabled           = var.cache_replicas > 1
+  num_cache_clusters = var.cache_replicas
+  # Dev runs a single node: pin it to the second AZ (ap-south-1b). With more
+  # than one node, let ElastiCache spread them across AZs itself.
+  preferred_cache_cluster_azs = var.cache_replicas == 1 ? [local.azs[1]] : null
+  automatic_failover_enabled  = var.cache_replicas > 1
+  multi_az_enabled            = var.cache_replicas > 1
 
   subnet_group_name  = aws_elasticache_subnet_group.main.name
   security_group_ids = [aws_security_group.cache.id]

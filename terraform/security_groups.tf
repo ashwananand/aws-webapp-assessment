@@ -12,23 +12,41 @@
 
 # AWS-managed list of CloudFront's origin-facing IP ranges.
 data "aws_ec2_managed_prefix_list" "cloudfront" {
-  name = "com.amazonaws.global.cloudfront.origin-facing"
+  count = var.enable_cloudfront ? 1 : 0
+  name  = "com.amazonaws.global.cloudfront.origin-facing"
 }
 
 # --- ALB ---------------------------------------------------------------------
 resource "aws_security_group" "alb" {
-  name        = "${local.name}-alb"
+  name = "${local.name}-alb"
+  # Kept unchanged on purpose: AWS can't edit an SG description in place, so
+  # changing it would force Terraform to replace the group. The ingress rules
+  # below decide who can actually connect.
   description = "ALB: accepts traffic from CloudFront only"
   vpc_id      = aws_vpc.main.id
   tags        = { Name = "${local.name}-alb" }
 }
 
+# CloudFront enabled: only CloudFront's edge IPs can reach the ALB.
 # Only ONE rule uses the prefix list: it counts as ~55 rules against the
 # 60-rules-per-SG quota, so two of them would fail.
 resource "aws_vpc_security_group_ingress_rule" "alb_from_cloudfront" {
+  count             = var.enable_cloudfront ? 1 : 0
   security_group_id = aws_security_group.alb.id
   description       = "From CloudFront edge only"
-  prefix_list_id    = data.aws_ec2_managed_prefix_list.cloudfront.id
+  prefix_list_id    = data.aws_ec2_managed_prefix_list.cloudfront[0].id
+  ip_protocol       = "tcp"
+  from_port         = local.origin_port
+  to_port           = local.origin_port
+}
+
+# CloudFront disabled: the ALB is the public entry point. App instances stay
+# private (they only accept traffic from this SG).
+resource "aws_vpc_security_group_ingress_rule" "alb_public_http" {
+  count             = var.enable_cloudfront ? 0 : 1
+  security_group_id = aws_security_group.alb.id
+  description       = "Public web traffic to the ALB"
+  cidr_ipv4         = "0.0.0.0/0"
   ip_protocol       = "tcp"
   from_port         = local.origin_port
   to_port           = local.origin_port

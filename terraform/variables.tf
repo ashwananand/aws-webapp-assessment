@@ -203,6 +203,13 @@ variable "cache_replicas" {
 # ---------------------------------------------------------------------------
 # Edge / security / monitoring
 # ---------------------------------------------------------------------------
+variable "enable_cloudfront" {
+  description = "Whether to create a CloudFront distribution."
+  type        = bool
+  default     = false
+}
+
+
 variable "enable_waf" {
   description = "Attach AWS WAF (managed rules + rate limiting) to CloudFront."
   type        = bool

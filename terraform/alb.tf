@@ -48,8 +48,9 @@ resource "aws_lb_target_group" "app" {
   # (connection draining). Short = faster deploys; long enough for real requests.
   deregistration_delay = 30
 
-  # New instances get a gradually increasing share of traffic (warm caches/JIT).
-  slow_start = 60
+  # Slow start must stay 0: AWS doesn't allow slow start together with the
+  # least_outstanding_requests algorithm above.
+  slow_start = 0
 
   health_check {
     path                = var.health_check_path
@@ -77,18 +78,26 @@ resource "aws_lb_listener" "origin" {
   ssl_policy        = local.use_custom_domain ? "ELBSecurityPolicy-TLS13-1-2-2021-06" : null
   certificate_arn   = local.use_custom_domain ? var.alb_certificate_arn : null
 
-  # Default: refuse. Only requests carrying the CloudFront secret header pass.
+  # CloudFront enabled: refuse by default; only requests carrying the secret
+  # header (added by CloudFront) pass, via the rule below.
+  # CloudFront disabled: the ALB is the entry point, so forward everything.
   default_action {
-    type = "fixed-response"
-    fixed_response {
-      content_type = "text/plain"
-      message_body = "Forbidden"
-      status_code  = "403"
+    type             = var.enable_cloudfront ? "fixed-response" : "forward"
+    target_group_arn = var.enable_cloudfront ? null : aws_lb_target_group.app.arn
+
+    dynamic "fixed_response" {
+      for_each = var.enable_cloudfront ? [1] : []
+      content {
+        content_type = "text/plain"
+        message_body = "Forbidden"
+        status_code  = "403"
+      }
     }
   }
 }
 
 resource "aws_lb_listener_rule" "from_cloudfront" {
+  count        = var.enable_cloudfront ? 1 : 0
   listener_arn = aws_lb_listener.origin.arn
   priority     = 10
 

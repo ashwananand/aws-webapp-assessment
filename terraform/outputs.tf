@@ -1,14 +1,19 @@
 output "app_url" {
-  description = "Public URL of the application."
-  value       = local.use_custom_domain ? "https://${var.domain_name}" : "https://${aws_cloudfront_distribution.main.domain_name}"
+  description = "Public URL of the application (the ALB directly when CloudFront is disabled)."
+  value = (
+    !var.enable_cloudfront ? "http://${aws_lb.main.dns_name}" :
+    local.use_custom_domain ? "https://${var.domain_name}" :
+    "https://${aws_cloudfront_distribution.main[0].domain_name}"
+  )
 }
 
 output "cloudfront_distribution_id" {
-  value = aws_cloudfront_distribution.main.id
+  description = "CloudFront distribution ID (null when CloudFront is disabled)."
+  value       = var.enable_cloudfront ? aws_cloudfront_distribution.main[0].id : null
 }
 
 output "alb_dns_name" {
-  description = "ALB DNS name (direct requests are rejected with 403 by design)."
+  description = "ALB DNS name. With CloudFront enabled, direct requests are rejected by design."
   value       = aws_lb.main.dns_name
 }
 
