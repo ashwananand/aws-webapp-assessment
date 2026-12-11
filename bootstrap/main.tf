@@ -43,6 +43,25 @@ locals {
   account_id   = data.aws_caller_identity.current.account_id
   state_bucket = "tfstate-${local.account_id}-${var.aws_region}"
   github_oidc  = var.github_repo != ""
+
+  # GitHub's OIDC "sub" claim names the repo in one of two forms:
+  #   classic:  repo:<owner>/<repo>
+  #   ID-based: repo:<owner>@<owner_id>/<repo>@<repo_id>   (newer repos)
+  # The ID form pins the exact account and repo, so a deleted-and-recreated
+  # repo with the same name can't assume these roles. Trust both forms.
+  github_owner = local.github_oidc ? split("/", var.github_repo)[0] : ""
+  github_name  = local.github_oidc ? split("/", var.github_repo)[1] : ""
+  github_subject_prefixes = compact([
+    "repo:${var.github_repo}",
+    var.github_owner_id != "" && var.github_repo_id != "" ? "repo:${local.github_owner}@${var.github_owner_id}/${local.github_name}@${var.github_repo_id}" : "",
+  ])
+
+  # Which workflow contexts may use each role.
+  github_role_contexts = {
+    plan   = ["pull_request", "ref:refs/heads/main"]
+    apply  = ["environment:production"]
+    deploy = ["environment:production"]
+  }
 }
 
 # ===================== 1. Terraform state bucket =============================
@@ -146,9 +165,8 @@ resource "aws_iam_openid_connect_provider" "github" {
 #   environment:production    -> jobs that use `environment: production`
 data "aws_iam_policy_document" "github_trust" {
   for_each = local.github_oidc ? {
-    plan   = ["repo:${var.github_repo}:pull_request", "repo:${var.github_repo}:ref:refs/heads/main"]
-    apply  = ["repo:${var.github_repo}:environment:production"]
-    deploy = ["repo:${var.github_repo}:environment:production"]
+    for role, contexts in local.github_role_contexts :
+    role => [for pair in setproduct(local.github_subject_prefixes, contexts) : "${pair[0]}:${pair[1]}"]
   } : {}
 
   statement {

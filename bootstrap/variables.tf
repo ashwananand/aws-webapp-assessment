@@ -25,6 +25,18 @@ variable "deploy_environment" {
   default     = "dev"
 }
 
+variable "github_owner_id" {
+  description = "Numeric GitHub user/org ID of the repo owner (newer repos put it in the OIDC sub claim). Empty = classic form only."
+  type        = string
+  default     = ""
+}
+
+variable "github_repo_id" {
+  description = "Numeric GitHub repository ID (newer repos put it in the OIDC sub claim). Empty = classic form only."
+  type        = string
+  default     = ""
+}
+
 variable "github_repo" {
   description = "owner/repo allowed to deploy via OIDC, e.g. \"my-user/aws-webapp\". Empty = skip CI/CD roles."
   type        = string
