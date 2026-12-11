@@ -1,0 +1,57 @@
+#!/bin/bash
+# Boot script for every app instance (rendered by Terraform templatefile()).
+# Placeholders in dollar-brace form are filled in by Terraform; $VAR (no braces) is a normal bash variable.
+set -euo pipefail
+
+dnf install -y docker amazon-cloudwatch-agent
+systemctl enable --now docker
+
+# --- CloudWatch agent: memory + disk metrics (EC2 does not report these natively)
+cat > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json <<'EOF'
+{
+  "metrics": {
+    "namespace": "CWAgent",
+    "append_dimensions": { "AutoScalingGroupName": "$${aws:AutoScalingGroupName}" },
+    "aggregation_dimensions": [["AutoScalingGroupName"]],
+    "metrics_collected": {
+      "mem":  { "measurement": ["mem_used_percent"] },
+      "disk": { "measurement": ["used_percent"], "resources": ["/"] }
+    }
+  }
+}
+EOF
+/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
+  -a fetch-config -m ec2 -s \
+  -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+
+# --- Which image version should this instance run?
+IMAGE_TAG=$(aws ssm get-parameter --region ${region} \
+  --name "${image_tag_param}" --query Parameter.Value --output text)
+
+aws ecr get-login-password --region ${region} \
+  | docker login --username AWS --password-stdin ${ecr_registry}
+
+TOKEN=$(curl -sX PUT http://169.254.169.254/latest/api/token \
+  -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
+INSTANCE_ID=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" \
+  http://169.254.169.254/latest/meta-data/instance-id)
+
+# --- Run the app. Config comes from env vars; the DB password is NOT here:
+# the app fetches it from Secrets Manager at startup using DB_SECRET_ARN.
+docker run -d --name app --restart=always \
+  -p ${app_port}:${app_port} \
+  --log-driver=awslogs \
+  --log-opt awslogs-region=${region} \
+  --log-opt awslogs-group=${log_group} \
+  --log-opt awslogs-stream="$INSTANCE_ID" \
+  -e PORT=${app_port} \
+  -e APP_ENV=${environment} \
+  -e AWS_REGION=${region} \
+  -e DB_HOST=${db_host} \
+  -e DB_READER_HOSTS=${db_reader_hosts} \
+  -e DB_NAME=${db_name} \
+  -e DB_SECRET_ARN=${db_secret_arn} \
+  -e REDIS_HOST=${redis_host} \
+  -e REDIS_TLS=true \
+  -e STATIC_BUCKET=${static_bucket} \
+  "${ecr_repo_url}:$IMAGE_TAG"
